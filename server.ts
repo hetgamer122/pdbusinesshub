@@ -179,6 +179,7 @@ async function startServer() {
   const PORT = 3000;
 
   app.use(express.json());
+  app.use("/uploads", express.static(uploadDir));
 
   // Auth Routes
   app.post("/api/auth/register", (req, res) => {

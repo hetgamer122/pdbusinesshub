@@ -923,7 +923,7 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
     fetchData();
   }, [token]);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, target: "product" | "logo") => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -939,7 +939,11 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
       });
       const data = await res.json();
       if (res.ok) {
-        setProductForm({ ...productForm, image: data.imageUrl });
+        if (target === "product") {
+          setProductForm({ ...productForm, image: data.imageUrl });
+        } else {
+          handleUpdateSetting("logo", data.imageUrl);
+        }
       }
     } catch (err) {
       console.error("Upload failed:", err);
@@ -1285,17 +1289,29 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
             
             <div className="space-y-6">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-black/40 mb-2 ml-1">Store Logo URL</label>
-                <div className="flex gap-4">
-                  <input 
-                    type="text" 
-                    value={settings?.logo || ""}
-                    onChange={(e) => handleUpdateSetting("logo", e.target.value)}
-                    className="flex-grow bg-black/5 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-black/10 outline-none transition-all"
-                    placeholder="https://example.com/logo.png"
-                  />
+                <label className="block text-xs font-bold uppercase tracking-wider text-black/40 mb-2 ml-1">Store Logo</label>
+                <div className="flex gap-4 items-center">
+                  <div className="flex-grow flex gap-2">
+                    <input 
+                      type="text" 
+                      value={settings?.logo || ""}
+                      onChange={(e) => handleUpdateSetting("logo", e.target.value)}
+                      className="flex-grow bg-black/5 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-black/10 outline-none transition-all"
+                      placeholder="Logo URL or upload"
+                    />
+                    <label className="cursor-pointer bg-black/5 hover:bg-black/10 p-3 rounded-xl transition-all flex items-center gap-2 text-sm font-bold">
+                      <Upload size={18} />
+                      <input 
+                        type="file" 
+                        className="hidden" 
+                        accept="image/*"
+                        onChange={(e) => handleFileUpload(e, "logo")}
+                        disabled={isUploading}
+                      />
+                    </label>
+                  </div>
                   {settings?.logo && (
-                    <div className="w-12 h-12 bg-black/5 rounded-xl flex items-center justify-center overflow-hidden">
+                    <div className="w-12 h-12 bg-black/5 rounded-xl flex items-center justify-center overflow-hidden border border-black/5">
                       <img src={settings.logo} alt="Logo Preview" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                     </div>
                   )}
@@ -1457,7 +1473,7 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
                             type="file" 
                             className="hidden" 
                             accept="image/*"
-                            onChange={handleFileUpload}
+                            onChange={(e) => handleFileUpload(e, "product")}
                             disabled={isUploading}
                           />
                         </label>
