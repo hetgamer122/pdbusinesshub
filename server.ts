@@ -76,7 +76,21 @@ db.exec(`
     FOREIGN KEY(order_id) REFERENCES orders(id),
     FOREIGN KEY(product_id) REFERENCES products(id)
   );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+  );
 `);
+
+// Initialize settings if empty
+const settingsCount = db.prepare("SELECT COUNT(*) as count FROM settings").get() as { count: number };
+if (settingsCount.count === 0) {
+  const insertSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)");
+  insertSetting.run("logo", "/logo.png");
+  insertSetting.run("co_founders", JSON.stringify(["Het Sojitra", "Kirtan Pansuriya"]));
+  insertSetting.run("owners", JSON.stringify(["Pal Ghelani", "Dirgh Kalathiya"]));
+}
 
 // Migration: Ensure mobile_number column exists in orders table
 try {
@@ -197,6 +211,31 @@ async function startServer() {
 
   app.get("/api/auth/me", authenticate, (req: any, res) => {
     res.json(req.user);
+  });
+
+  // Settings Routes
+  app.get("/api/settings", (req, res) => {
+    const settings = db.prepare("SELECT * FROM settings").all() as { key: string, value: string }[];
+    const result: any = {};
+    settings.forEach(s => {
+      try {
+        result[s.key] = JSON.parse(s.value);
+      } catch {
+        result[s.key] = s.value;
+      }
+    });
+    res.json(result);
+  });
+
+  app.post("/api/admin/settings", authenticate, isAdmin, (req, res) => {
+    const { key, value } = req.body;
+    try {
+      const valStr = typeof value === "string" ? value : JSON.stringify(value);
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run(key, valStr);
+      res.json({ message: "Setting updated" });
+    } catch (err) {
+      res.status(500).json({ error: "Failed to update setting" });
+    }
   });
 
   // API Routes
@@ -353,8 +392,6 @@ async function startServer() {
       const order = db.prepare("SELECT user_id FROM orders WHERE id = ?").get(id) as { user_id: number | null };
       
       // Broadcast to all connected clients
-      // In a real app, we'd only send to the specific user, but for simplicity we broadcast
-      // and the client can check if it's their order.
       broadcast({
         type: "ORDER_STATUS_UPDATE",
         orderId: Number(id),
@@ -365,6 +402,20 @@ async function startServer() {
       res.json({ message: "Order status updated" });
     } catch (err) {
       res.status(500).json({ error: "Failed to update order status" });
+    }
+  });
+
+  app.delete("/api/admin/orders/:id", authenticate, isAdmin, (req, res) => {
+    const { id } = req.params;
+    try {
+      const transaction = db.transaction(() => {
+        db.prepare("DELETE FROM order_items WHERE order_id = ?").run(id);
+        db.prepare("DELETE FROM orders WHERE id = ?").run(id);
+      });
+      transaction();
+      res.json({ message: "Order deleted" });
+    } catch (err) {
+      res.status(500).json({ error: "Failed to delete order" });
     }
   });
 

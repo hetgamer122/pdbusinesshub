@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, Navigate } from "react-router-dom";
-import { ShoppingCart, Package, User, Trash2, CheckCircle, ChevronRight, LayoutDashboard, Search, Filter, LogIn, UserPlus, LogOut, History, Edit, Plus, Upload, Check, Menu, X } from "lucide-react";
+import { ShoppingCart, Package, User, Trash2, CheckCircle, ChevronRight, LayoutDashboard, Search, Filter, LogIn, UserPlus, LogOut, History, Edit, Plus, Upload, Check, Menu, X, Settings as SettingsIcon } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
@@ -49,9 +49,15 @@ interface UserData {
   role: string;
 }
 
+interface Settings {
+  logo: string;
+  co_founders: string[];
+  owners: string[];
+}
+
 // --- Components ---
 
-const Navbar = ({ cartCount, user, onLogout }: { cartCount: number; user: UserData | null; onLogout: () => void }) => {
+const Navbar = ({ cartCount, user, onLogout, settings }: { cartCount: number; user: UserData | null; onLogout: () => void; settings: Settings | null }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const navigate = useNavigate();
 
@@ -60,13 +66,15 @@ const Navbar = ({ cartCount, user, onLogout }: { cartCount: number; user: UserDa
     setIsMenuOpen(false);
   };
 
+  const logoSrc = settings?.logo || "/logo.png";
+
   return (
     <nav className="sticky top-0 z-50 bg-white/80 backdrop-blur-md border-b border-black/5 px-6 py-4">
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         <Link to="/" className="text-2xl font-bold tracking-tighter flex items-center gap-2 z-50">
           <div className="w-10 h-10 md:w-12 md:h-12 flex items-center justify-center overflow-hidden">
             <img 
-              src="/logo.png" 
+              src={logoSrc} 
               alt="PD" 
               className="w-full h-full object-contain"
               onError={(e) => {
@@ -870,11 +878,12 @@ const UserOrders = ({ token }: { token: string }) => {
   );
 };
 
-const AdminPanel = ({ token }: { token: string }) => {
+const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpdate: () => void }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<"orders" | "products">("orders");
+  const [activeTab, setActiveTab] = useState<"orders" | "products" | "settings">("orders");
   const [productSearch, setProductSearch] = useState("");
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -890,13 +899,19 @@ const AdminPanel = ({ token }: { token: string }) => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [ordersRes, productsRes] = await Promise.all([
+      const [ordersRes, productsRes, settingsRes] = await Promise.all([
         fetch("/api/admin/orders", { headers: { "Authorization": `Bearer ${token}` } }),
-        fetch("/api/products")
+        fetch("/api/products"),
+        fetch("/api/settings")
       ]);
-      const [ordersData, productsData] = await Promise.all([ordersRes.json(), productsRes.json()]);
+      const [ordersData, productsData, settingsData] = await Promise.all([
+        ordersRes.json(),
+        productsRes.json(),
+        settingsRes.json()
+      ]);
       setOrders(Array.isArray(ordersData) ? ordersData : []);
       setProducts(Array.isArray(productsData) ? productsData : []);
+      setSettings(settingsData);
     } catch (err) {
       console.error(err);
     } finally {
@@ -969,6 +984,38 @@ const AdminPanel = ({ token }: { token: string }) => {
         body: JSON.stringify({ status })
       });
       if (res.ok) fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteOrder = async (id: number) => {
+    if (!confirm("Are you sure you want to delete this order? This action cannot be undone.")) return;
+    try {
+      const res = await fetch(`/api/admin/orders/${id}`, {
+        method: "DELETE",
+        headers: { "Authorization": `Bearer ${token}` }
+      });
+      if (res.ok) fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleUpdateSetting = async (key: string, value: any) => {
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
+        body: JSON.stringify({ key, value })
+      });
+      if (res.ok) {
+        fetchData();
+        onSettingsUpdate();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -1051,6 +1098,16 @@ const AdminPanel = ({ token }: { token: string }) => {
           Products
           {activeTab === "products" && <motion.div layoutId="tab" className="absolute bottom-0 left-0 right-0 h-0.5 bg-black" />}
         </button>
+        <button 
+          onClick={() => setActiveTab("settings")}
+          className={cn(
+            "pb-4 px-4 text-sm font-bold uppercase tracking-wider transition-all relative",
+            activeTab === "settings" ? "text-black" : "text-black/30 hover:text-black/60"
+          )}
+        >
+          Settings
+          {activeTab === "settings" && <motion.div layoutId="tab" className="absolute bottom-0 left-0 right-0 h-0.5 bg-black" />}
+        </button>
       </div>
 
       {activeTab === "orders" ? (
@@ -1096,6 +1153,7 @@ const AdminPanel = ({ token }: { token: string }) => {
                         order.status === 'pending' ? "bg-amber-100 text-amber-700" : 
                         order.status === 'processing' ? "bg-blue-100 text-blue-700" :
                         order.status === 'shipped' ? "bg-indigo-100 text-indigo-700" :
+                        order.status === 'cancelled' ? "bg-red-100 text-red-700" :
                         "bg-emerald-100 text-emerald-700"
                       )}>
                         {order.status}
@@ -1115,7 +1173,15 @@ const AdminPanel = ({ token }: { token: string }) => {
                           <option value="processing">Processing</option>
                           <option value="shipped">Shipped</option>
                           <option value="delivered">Delivered</option>
+                          <option value="cancelled">Cancelled</option>
                         </select>
+                        <button 
+                          onClick={() => handleDeleteOrder(order.id)}
+                          className="p-2 hover:bg-black/5 rounded-lg text-black/40 hover:text-red-500 transition-all"
+                          title="Delete Order"
+                        >
+                          <Trash2 size={16} />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -1129,7 +1195,7 @@ const AdminPanel = ({ token }: { token: string }) => {
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === "products" ? (
         <div className="space-y-6">
           <div className="flex flex-col md:flex-row justify-between gap-4">
             <div className="relative flex-grow max-w-md">
@@ -1206,6 +1272,107 @@ const AdminPanel = ({ token }: { token: string }) => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-8 max-w-4xl">
+          <div className="bg-white rounded-3xl border border-black/5 p-8">
+            <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
+              <SettingsIcon size={20} />
+              Store Configuration
+            </h3>
+            
+            <div className="space-y-6">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-black/40 mb-2 ml-1">Store Logo URL</label>
+                <div className="flex gap-4">
+                  <input 
+                    type="text" 
+                    value={settings?.logo || ""}
+                    onChange={(e) => handleUpdateSetting("logo", e.target.value)}
+                    className="flex-grow bg-black/5 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-black/10 outline-none transition-all"
+                    placeholder="https://example.com/logo.png"
+                  />
+                  {settings?.logo && (
+                    <div className="w-12 h-12 bg-black/5 rounded-xl flex items-center justify-center overflow-hidden">
+                      <img src={settings.logo} alt="Logo Preview" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <div>
+                  <div className="flex justify-between items-center mb-4">
+                    <label className="text-xs font-bold uppercase tracking-wider text-black/40 ml-1">Co-Founders</label>
+                    <button 
+                      onClick={() => {
+                        const name = prompt("Enter co-founder name:");
+                        if (name) {
+                          const current = settings?.co_founders || [];
+                          handleUpdateSetting("co_founders", [...current, name]);
+                        }
+                      }}
+                      className="text-[10px] font-bold uppercase bg-black text-white px-2 py-1 rounded-md hover:bg-black/80 transition-all"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {(settings?.co_founders || []).map((name, i) => (
+                      <div key={i} className="flex items-center justify-between bg-black/5 p-3 rounded-xl">
+                        <span className="text-sm font-medium">{name}</span>
+                        <button 
+                          onClick={() => {
+                            const current = settings?.co_founders || [];
+                            handleUpdateSetting("co_founders", current.filter((_, idx) => idx !== i));
+                          }}
+                          className="text-black/20 hover:text-red-500 transition-colors"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    {(settings?.co_founders || []).length === 0 && <div className="text-xs text-black/30 italic p-2">No co-founders added.</div>}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center mb-4">
+                    <label className="text-xs font-bold uppercase tracking-wider text-black/40 ml-1">Owners</label>
+                    <button 
+                      onClick={() => {
+                        const name = prompt("Enter owner name:");
+                        if (name) {
+                          const current = settings?.owners || [];
+                          handleUpdateSetting("owners", [...current, name]);
+                        }
+                      }}
+                      className="text-[10px] font-bold uppercase bg-black text-white px-2 py-1 rounded-md hover:bg-black/80 transition-all"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {(settings?.owners || []).map((name, i) => (
+                      <div key={i} className="flex items-center justify-between bg-black/5 p-3 rounded-xl">
+                        <span className="text-sm font-medium">{name}</span>
+                        <button 
+                          onClick={() => {
+                            const current = settings?.owners || [];
+                            handleUpdateSetting("owners", current.filter((_, idx) => idx !== i));
+                          }}
+                          className="text-black/20 hover:text-red-500 transition-colors"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    {(settings?.owners || []).length === 0 && <div className="text-xs text-black/30 italic p-2">No owners added.</div>}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1340,12 +1507,97 @@ const AdminPanel = ({ token }: { token: string }) => {
   );
 };
 
+const Footer = ({ settings }: { settings: Settings | null }) => {
+  const logoSrc = settings?.logo || "/logo.png";
+  const coFounders = settings?.co_founders || ["Het Sojitra", "Kirtan Pansuriya"];
+  const owners = settings?.owners || ["Pal Ghelani", "Dirgh Kalathiya"];
+
+  return (
+    <footer className="border-t border-black/5 py-16 px-6 mt-24 bg-white">
+      <div className="max-w-7xl mx-auto">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-12 mb-12">
+          <div className="space-y-4">
+            <div className="text-xl font-bold tracking-tighter flex items-center gap-2">
+              <div className="w-10 h-10 flex items-center justify-center">
+                <img 
+                  src={logoSrc} 
+                  alt="PD" 
+                  className="w-full h-full object-contain"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                    e.currentTarget.parentElement!.innerHTML = `
+                      <div class="w-8 h-8 bg-[#001F3F] rounded flex items-center justify-center border border-[#D4AF37]">
+                        <span class="text-[#D4AF37] font-bold text-xs">PD</span>
+                      </div>
+                    `;
+                  }}
+                  referrerPolicy="no-referrer"
+                />
+              </div>
+              PD Business Hub
+            </div>
+            <p className="text-sm text-black/50 max-w-xs">
+              Your premium destination for high-quality electronics, accessories, and home essentials.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-8">
+            <div>
+              <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Co-Founders</h4>
+              <ul className="space-y-2 text-sm font-medium">
+                {coFounders.map((name, i) => <li key={i}>{name}</li>)}
+              </ul>
+            </div>
+            <div>
+              <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Owners</h4>
+              <ul className="space-y-2 text-sm font-medium">
+                {owners.map((name, i) => <li key={i}>{name}</li>)}
+              </ul>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Quick Links</h4>
+            <div className="flex flex-col gap-2 text-sm text-black/60">
+              <a href="#" className="hover:text-black transition-colors">Privacy Policy</a>
+              <a href="#" className="hover:text-black transition-colors">Terms of Service</a>
+              <a href="#" className="hover:text-black transition-colors">Contact Us</a>
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-8 border-t border-black/5 flex flex-col md:flex-row justify-between items-center gap-4">
+          <div className="text-xs text-black/40">
+            © 2026 PD Business Hub Inc. All rights reserved.
+          </div>
+          <div className="flex gap-6">
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+};
+
 export default function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [user, setUser] = useState<UserData | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem("token"));
+  const [settings, setSettings] = useState<Settings | null>(null);
+
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch("/api/settings");
+      if (res.ok) {
+        const data = await res.json();
+        setSettings(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch settings:", err);
+    }
+  };
 
   useEffect(() => {
+    fetchSettings();
     if (token) {
       fetch("/api/auth/me", {
         headers: { "Authorization": `Bearer ${token}` }
@@ -1391,7 +1643,7 @@ export default function App() {
   return (
     <Router>
       <div className="min-h-screen bg-[#FAFAFA] text-black font-sans">
-        <Navbar cartCount={cartCount} user={user} onLogout={handleLogout} />
+        <Navbar cartCount={cartCount} user={user} onLogout={handleLogout} settings={settings} />
         <main>
           <Routes>
             <Route path="/" element={<HomePage onAddToCart={addToCart} />} />
@@ -1406,76 +1658,11 @@ export default function App() {
             
             <Route 
               path="/admin" 
-              element={user?.role === "admin" ? <AdminPanel token={token!} /> : <Navigate to="/login" />} 
+              element={user?.role === "admin" ? <AdminPanel token={token!} onSettingsUpdate={fetchSettings} /> : <Navigate to="/login" />} 
             />
           </Routes>
         </main>
-        
-        <footer className="border-t border-black/5 py-16 px-6 mt-24 bg-white">
-          <div className="max-w-7xl mx-auto">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-12 mb-12">
-              <div className="space-y-4">
-                <div className="text-xl font-bold tracking-tighter flex items-center gap-2">
-                  <div className="w-10 h-10 flex items-center justify-center">
-                    <img 
-                      src="/logo.png" 
-                      alt="PD" 
-                      className="w-full h-full object-contain"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                        e.currentTarget.parentElement!.innerHTML = `
-                          <div class="w-8 h-8 bg-[#001F3F] rounded flex items-center justify-center border border-[#D4AF37]">
-                            <span class="text-[#D4AF37] font-bold text-xs">PD</span>
-                          </div>
-                        `;
-                      }}
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                  PD Business Hub
-                </div>
-                <p className="text-sm text-black/50 max-w-xs">
-                  Your premium destination for high-quality electronics, accessories, and home essentials.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-8">
-                <div>
-                  <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Co-Founders</h4>
-                  <ul className="space-y-2 text-sm font-medium">
-                    <li>Het Sojitra</li>
-                    <li>Kirtan Pansuriya</li>
-                  </ul>
-                </div>
-                <div>
-                  <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Owners</h4>
-                  <ul className="space-y-2 text-sm font-medium">
-                    <li>Pal Ghelani</li>
-                    <li>Dirgh Kalathiya</li>
-                  </ul>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <h4 className="text-[10px] font-bold uppercase tracking-widest text-black/30 mb-4">Quick Links</h4>
-                <div className="flex flex-col gap-2 text-sm text-black/60">
-                  <a href="#" className="hover:text-black transition-colors">Privacy Policy</a>
-                  <a href="#" className="hover:text-black transition-colors">Terms of Service</a>
-                  <a href="#" className="hover:text-black transition-colors">Contact Us</a>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-8 border-t border-black/5 flex flex-col md:flex-row justify-between items-center gap-4">
-              <div className="text-xs text-black/40">
-                © 2026 PD Business Hub Inc. All rights reserved.
-              </div>
-              <div className="flex gap-6">
-                {/* Social placeholders if needed */}
-              </div>
-            </div>
-          </div>
-        </footer>
+        <Footer settings={settings} />
       </div>
     </Router>
   );
