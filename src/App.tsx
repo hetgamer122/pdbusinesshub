@@ -1,18 +1,57 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, createContext, useContext } from "react";
 import { BrowserRouter as Router, Routes, Route, Link, useNavigate, Navigate } from "react-router-dom";
 import { ShoppingCart, Package, User, Trash2, CheckCircle, ChevronRight, LayoutDashboard, Search, Filter, LogIn, UserPlus, LogOut, History, Edit, Plus, Upload, Check, Menu, X, Settings as SettingsIcon } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
+// --- Firebase ---
+import { auth, db, storage } from "./firebase";
+import { 
+  onAuthStateChanged, 
+  signInWithEmailAndPassword, 
+  createUserWithEmailAndPassword, 
+  signOut,
+  updateProfile
+} from "firebase/auth";
+import { 
+  collection, 
+  doc, 
+  getDoc, 
+  getDocs, 
+  setDoc, 
+  addDoc, 
+  updateDoc, 
+  deleteDoc, 
+  query, 
+  where, 
+  orderBy, 
+  onSnapshot,
+  serverTimestamp,
+  getDocFromServer,
+  Timestamp
+} from "firebase/firestore";
+import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+
 // --- Utility ---
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+function formatDate(date: any) {
+  if (!date) return "N/A";
+  if (date instanceof Timestamp) {
+    return date.toDate().toLocaleDateString();
+  }
+  if (date.seconds) {
+    return new Date(date.seconds * 1000).toLocaleDateString();
+  }
+  return new Date(date).toLocaleDateString();
+}
+
 // --- Types ---
 interface Product {
-  id: number;
+  id: string | number;
   name: string;
   description: string;
   price: number;
@@ -25,17 +64,17 @@ interface CartItem extends Product {
 }
 
 interface Order {
-  id: number;
-  user_id: number | null;
+  id: string | number;
+  user_id: string | number | null;
   customer_name: string;
   customer_email: string;
   mobile_number: string;
   address: string;
   total_amount: number;
   status: string;
-  created_at: string;
+  created_at: any;
   items: {
-    id: number;
+    id: string | number;
     name: string;
     quantity: number;
     price: number;
@@ -43,7 +82,7 @@ interface Order {
 }
 
 interface UserData {
-  id: number;
+  id: string | number;
   name: string;
   email: string;
   role: string;
@@ -53,6 +92,53 @@ interface Settings {
   logo: string;
   co_founders: string[];
   owners: string[];
+}
+
+// --- Firebase Error Handling ---
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: any[];
+  }
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData.map(provider => ({
+        providerId: provider.providerId,
+        displayName: provider.displayName,
+        email: provider.email,
+        photoUrl: provider.photoURL
+      })) || []
+    },
+    operationType,
+    path
+  }
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
 }
 
 // --- Components ---
@@ -276,12 +362,20 @@ const HomePage = ({ onAddToCart }: { onAddToCart: (p: Product) => void }) => {
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    fetch("/api/products")
-      .then(res => res.json())
-      .then(data => {
-        setProducts(data);
-        setLoading(false);
-      });
+    const q = collection(db, "products");
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const productsData = snapshot.docs.map(doc => ({
+        id: doc.id as any,
+        ...doc.data()
+      })) as Product[];
+      setProducts(productsData);
+      setLoading(false);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, "products");
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
   }, []);
 
   const filteredProducts = products.filter(p => 
@@ -336,20 +430,27 @@ const LoginPage = ({ onLogin }: { onLogin: (user: UserData, token: string) => vo
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        onLogin(data.user, data.token);
-        navigate("/");
+      const userCredential = await signInWithEmailAndPassword(auth, email, password);
+      const firebaseUser = userCredential.user;
+      const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
+      
+      let userData: UserData;
+      if (userDoc.exists()) {
+        userData = userDoc.data() as UserData;
       } else {
-        setError(data.error);
+        userData = {
+          id: firebaseUser.uid as any,
+          name: firebaseUser.displayName || "User",
+          email: firebaseUser.email || "",
+          role: "user"
+        };
       }
-    } catch (err) {
-      setError("Login failed");
+      
+      const token = await firebaseUser.getIdToken();
+      onLogin(userData, token);
+      navigate("/");
+    } catch (err: any) {
+      setError(err.message || "Login failed");
     } finally {
       setLoading(false);
     }
@@ -415,20 +516,25 @@ const RegisterPage = ({ onLogin }: { onLogin: (user: UserData, token: string) =>
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        onLogin(data.user, data.token);
-        navigate("/");
-      } else {
-        setError(data.error);
-      }
-    } catch (err) {
-      setError("Registration failed");
+      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      const firebaseUser = userCredential.user;
+      
+      await updateProfile(firebaseUser, { displayName: name });
+      
+      const userData: UserData = {
+        id: firebaseUser.uid as any,
+        name,
+        email,
+        role: "user"
+      };
+      
+      await setDoc(doc(db, "users", firebaseUser.uid), userData);
+      
+      const token = await firebaseUser.getIdToken();
+      onLogin(userData, token);
+      navigate("/");
+    } catch (err: any) {
+      setError(err.message || "Registration failed");
     } finally {
       setLoading(false);
     }
@@ -506,7 +612,7 @@ const CartPage = ({ cart, setCart, user }: { cart: CartItem[]; setCart: (c: Cart
 
   const total = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
-  const updateQuantity = (id: number, delta: number) => {
+  const updateQuantity = (id: string | number, delta: number) => {
     setCart(cart.map(item => {
       if (item.id === id) {
         const newQty = Math.max(1, item.quantity + delta);
@@ -516,7 +622,7 @@ const CartPage = ({ cart, setCart, user }: { cart: CartItem[]; setCart: (c: Cart
     }));
   };
 
-  const removeItem = (id: number) => {
+  const removeItem = (id: string | number) => {
     setCart(cart.filter(item => item.id !== id));
   };
 
@@ -525,31 +631,28 @@ const CartPage = ({ cart, setCart, user }: { cart: CartItem[]; setCart: (c: Cart
     setIsCheckingOut(true);
 
     try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customer_name: formData.name,
-          customer_email: formData.email,
-          mobile_number: formData.mobile_number,
-          address: formData.address,
-          total_amount: total,
-          user_id: user?.id,
-          items: cart.map(item => ({
-            id: item.id,
-            name: item.name,
-            quantity: item.quantity,
-            price: item.price
-          }))
-        })
-      });
+      const orderData = {
+        customer_name: formData.name,
+        customer_email: formData.email,
+        mobile_number: formData.mobile_number,
+        address: formData.address,
+        total_amount: total,
+        user_id: user?.id || null,
+        status: "pending",
+        created_at: serverTimestamp(),
+        items: cart.map(item => ({
+          id: item.id,
+          name: item.name,
+          quantity: item.quantity,
+          price: item.price
+        }))
+      };
 
-      if (res.ok) {
-        setCheckoutSuccess(true);
-        setCart([]);
-      }
+      await addDoc(collection(db, "orders"), orderData);
+      setCheckoutSuccess(true);
+      setCart([]);
     } catch (err) {
-      console.error(err);
+      handleFirestoreError(err, OperationType.CREATE, "orders");
     } finally {
       setIsCheckingOut(false);
     }
@@ -718,42 +821,31 @@ const CartPage = ({ cart, setCart, user }: { cart: CartItem[]; setCart: (c: Cart
   );
 };
 
-const UserOrders = ({ token }: { token: string }) => {
+const UserOrders = ({ user }: { user: UserData }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/user/orders", {
-      headers: { "Authorization": `Bearer ${token}` }
-    })
-      .then(res => res.json())
-      .then(data => {
-        setOrders(data);
-        setLoading(false);
-      });
-  }, [token]);
+    if (!user) return;
+    const q = query(
+      collection(db, "orders"), 
+      where("user_id", "==", user.id),
+      orderBy("created_at", "desc")
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const ordersData = snapshot.docs.map(doc => ({
+        id: doc.id as any,
+        ...doc.data()
+      })) as Order[];
+      setOrders(ordersData);
+      setLoading(false);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, "orders");
+      setLoading(false);
+    });
 
-  useEffect(() => {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${window.location.host}`);
-
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.type === "ORDER_STATUS_UPDATE") {
-          setOrders(prevOrders => 
-            prevOrders.map(order => 
-              order.id === data.orderId ? { ...order, status: data.status } : order
-            )
-          );
-        }
-      } catch (err) {
-        console.error("WS Message Error:", err);
-      }
-    };
-
-    return () => ws.close();
-  }, []);
+    return () => unsubscribe();
+  }, [user]);
 
   if (loading) return (
     <div className="flex items-center justify-center min-h-[60vh]">
@@ -779,7 +871,7 @@ const UserOrders = ({ token }: { token: string }) => {
                 <div className="flex flex-wrap gap-4 sm:gap-8">
                   <div>
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-black/40">Order Placed</span>
-                    <span className="text-sm font-medium">{new Date(order.created_at).toLocaleDateString()}</span>
+                    <span className="text-sm font-medium">{formatDate(order.created_at)}</span>
                   </div>
                   <div>
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-black/40">Total</span>
@@ -787,7 +879,7 @@ const UserOrders = ({ token }: { token: string }) => {
                   </div>
                   <div>
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-black/40">Order #</span>
-                    <span className="text-sm font-medium">{order.id.toString().padStart(4, '0')}</span>
+                    <span className="text-sm font-medium">{order.id.toString().slice(-6).toUpperCase()}</span>
                   </div>
                   {order.mobile_number && (
                     <div>
@@ -878,7 +970,7 @@ const UserOrders = ({ token }: { token: string }) => {
   );
 };
 
-const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpdate: () => void }) => {
+const AdminPanel = ({ user }: { user: UserData }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -896,57 +988,49 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
   });
   const [isUploading, setIsUploading] = useState(false);
 
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [ordersRes, productsRes, settingsRes] = await Promise.all([
-        fetch("/api/admin/orders", { headers: { "Authorization": `Bearer ${token}` } }),
-        fetch("/api/products"),
-        fetch("/api/settings")
-      ]);
-      const [ordersData, productsData, settingsData] = await Promise.all([
-        ordersRes.json(),
-        productsRes.json(),
-        settingsRes.json()
-      ]);
-      setOrders(Array.isArray(ordersData) ? ordersData : []);
-      setProducts(Array.isArray(productsData) ? productsData : []);
-      setSettings(settingsData);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchData();
-  }, [token]);
+    const ordersQ = query(collection(db, "orders"), orderBy("created_at", "desc"));
+    const productsQ = collection(db, "products");
+    const settingsQ = doc(db, "settings", "global");
+
+    const unsubOrders = onSnapshot(ordersQ, (snapshot) => {
+      setOrders(snapshot.docs.map(doc => ({ id: doc.id as any, ...doc.data() })) as Order[]);
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "orders"));
+
+    const unsubProducts = onSnapshot(productsQ, (snapshot) => {
+      setProducts(snapshot.docs.map(doc => ({ id: doc.id as any, ...doc.data() })) as Product[]);
+      setLoading(false);
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "products"));
+
+    const unsubSettings = onSnapshot(settingsQ, (doc) => {
+      if (doc.exists()) setSettings(doc.data() as Settings);
+    }, (error) => handleFirestoreError(error, OperationType.GET, "settings/global"));
+
+    return () => {
+      unsubOrders();
+      unsubProducts();
+      unsubSettings();
+    };
+  }, []);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, target: "product" | "logo") => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsUploading(true);
-    const formData = new FormData();
-    formData.append("image", file);
-
     try {
-      const res = await fetch("/api/admin/upload", {
-        method: "POST",
-        headers: { "Authorization": `Bearer ${token}` },
-        body: formData
-      });
-      const data = await res.json();
-      if (res.ok) {
-        if (target === "product") {
-          setProductForm({ ...productForm, image: data.imageUrl });
-        } else {
-          handleUpdateSetting("logo", data.imageUrl);
-        }
+      const storageRef = ref(storage, `uploads/${Date.now()}_${file.name}`);
+      await uploadBytes(storageRef, file);
+      const url = await getDownloadURL(storageRef);
+      
+      if (target === "product") {
+        setProductForm(prev => ({ ...prev, image: url }));
+      } else {
+        handleUpdateSetting("logo", url);
       }
     } catch (err) {
       console.error("Upload failed:", err);
+      alert("Upload failed");
     } finally {
       setIsUploading(false);
     }
@@ -954,93 +1038,51 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingProduct ? `/api/admin/products/${editingProduct.id}` : "/api/admin/products";
-    const method = editingProduct ? "PUT" : "POST";
-
     try {
-      const res = await fetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify(productForm)
-      });
-      if (res.ok) {
-        setIsModalOpen(false);
-        setEditingProduct(null);
-        setProductForm({ name: "", description: "", price: 0, image: "", category: "" });
-        fetchData();
+      if (editingProduct) {
+        await updateDoc(doc(db, "products", editingProduct.id.toString()), productForm);
+      } else {
+        await addDoc(collection(db, "products"), { ...productForm, is_custom: false });
       }
+      setIsModalOpen(false);
+      setEditingProduct(null);
+      setProductForm({ name: "", description: "", price: 0, image: "", category: "" });
     } catch (err) {
-      console.error(err);
+      handleFirestoreError(err, OperationType.WRITE, "products");
     }
   };
 
-  const handleUpdateOrderStatus = async (id: number, status: string) => {
+  const handleUpdateOrderStatus = async (id: number | string, status: string) => {
     try {
-      const res = await fetch(`/api/admin/orders/${id}/status`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ status })
-      });
-      if (res.ok) fetchData();
+      await updateDoc(doc(db, "orders", id.toString()), { status });
     } catch (err) {
-      console.error(err);
+      handleFirestoreError(err, OperationType.UPDATE, "orders");
     }
   };
 
-  const handleDeleteOrder = async (id: number) => {
-    if (!confirm("Are you sure you want to delete this order? This action cannot be undone.")) return;
+  const handleDeleteOrder = async (id: number | string) => {
     try {
-      const res = await fetch(`/api/admin/orders/${id}`, {
-        method: "DELETE",
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (res.ok) fetchData();
+      await deleteDoc(doc(db, "orders", id.toString()));
     } catch (err) {
-      console.error(err);
+      handleFirestoreError(err, OperationType.DELETE, "orders");
     }
   };
 
   const handleUpdateSetting = async (key: string, value: any) => {
+    if (!settings) return;
     try {
-      const res = await fetch("/api/admin/settings", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ key, value })
-      });
-      if (res.ok) {
-        fetchData();
-        onSettingsUpdate();
-      }
+      const newSettings = { ...settings, [key]: value };
+      await setDoc(doc(db, "settings", "global"), newSettings);
     } catch (err) {
-      console.error(err);
+      handleFirestoreError(err, OperationType.UPDATE, "settings/global");
     }
   };
 
-  const handleDeleteProduct = async (id: number) => {
-    if (!confirm("Are you sure you want to delete this product?")) return;
+  const handleDeleteProduct = async (id: number | string) => {
     try {
-      const res = await fetch(`/api/admin/products/${id}`, {
-        method: "DELETE",
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (res.ok) {
-        fetchData();
-      } else {
-        const data = await res.json();
-        alert(data.error || "Failed to delete product");
-      }
+      await deleteDoc(doc(db, "products", id.toString()));
     } catch (err) {
-      console.error(err);
-      alert("An error occurred while deleting the product");
+      handleFirestoreError(err, OperationType.DELETE, "products");
     }
   };
 
@@ -1132,7 +1174,7 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
               <tbody className="divide-y divide-black/5">
                 {orders.map(order => (
                   <tr key={order.id} className="hover:bg-black/[0.02] transition-colors">
-                    <td className="px-6 py-4 font-mono text-sm">#{order.id.toString().padStart(4, '0')}</td>
+                    <td className="px-6 py-4 font-mono text-sm">#{order.id.toString().slice(-6).toUpperCase()}</td>
                     <td className="px-6 py-4">
                       <div className="font-semibold">{order.customer_name}</div>
                       <div className="text-xs text-black/40">{order.customer_email}</div>
@@ -1164,7 +1206,7 @@ const AdminPanel = ({ token, onSettingsUpdate }: { token: string; onSettingsUpda
                       </span>
                     </td>
                     <td className="px-6 py-4 text-sm text-black/40">
-                      {new Date(order.created_at).toLocaleDateString()}
+                      {formatDate(order.created_at)}
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex justify-end gap-2">
@@ -1599,36 +1641,96 @@ export default function App() {
   const [user, setUser] = useState<UserData | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem("token"));
   const [settings, setSettings] = useState<Settings | null>(null);
-
-  const fetchSettings = async () => {
-    try {
-      const res = await fetch("/api/settings");
-      if (res.ok) {
-        const data = await res.json();
-        setSettings(data);
-      }
-    } catch (err) {
-      console.error("Failed to fetch settings:", err);
-    }
-  };
+  const [isAuthReady, setIsAuthReady] = useState(false);
 
   useEffect(() => {
-    fetchSettings();
-    if (token) {
-      fetch("/api/auth/me", {
-        headers: { "Authorization": `Bearer ${token}` }
-      })
-        .then(res => {
-          if (res.ok) return res.json();
-          throw new Error("Invalid token");
-        })
-        .then(data => setUser(data))
-        .catch(() => {
-          localStorage.removeItem("token");
-          setToken(null);
-        });
-    }
-  }, [token]);
+    const testConnection = async () => {
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('the client is offline')) {
+          console.error("Please check your Firebase configuration.");
+        }
+      }
+    };
+    testConnection();
+
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
+        try {
+          const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
+          if (userDoc.exists()) {
+            const userData = userDoc.data() as UserData;
+            setUser({ ...userData, id: firebaseUser.uid as any });
+          } else {
+            const userData: UserData = {
+              id: firebaseUser.uid as any,
+              name: firebaseUser.displayName || "User",
+              email: firebaseUser.email || "",
+              role: "user"
+            };
+            setUser(userData);
+          }
+          const idToken = await firebaseUser.getIdToken();
+          setToken(idToken);
+          localStorage.setItem("token", idToken);
+        } catch (error) {
+          console.error("Error fetching user data:", error);
+        }
+      } else {
+        setUser(null);
+        setToken(null);
+        localStorage.removeItem("token");
+      }
+      setIsAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const q = doc(db, "settings", "global");
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      if (snapshot.exists()) {
+        setSettings(snapshot.data() as Settings);
+      } else {
+        const initialSettings: Settings = {
+          logo: "/logo.png",
+          co_founders: ["Het Sojitra", "Kirtan Pansuriya"],
+          owners: ["Pal Ghelani", "Dirgh Kalathiya"]
+        };
+        setSettings(initialSettings);
+        // Seed settings if they don't exist and user is admin
+        if (user?.role === "admin") {
+          setDoc(doc(db, "settings", "global"), initialSettings).catch(console.error);
+        }
+      }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, "settings/global");
+    });
+
+    // Seed initial products if none exist
+    const checkProducts = async () => {
+      if (user?.role !== "admin") return;
+      const productsSnap = await getDocs(collection(db, "products"));
+      if (productsSnap.empty) {
+        const initialProducts = [
+          { name: "Premium Wireless Headphones", description: "High-quality sound with noise cancellation.", price: 24999.00, image: "https://picsum.photos/seed/headphones/400/400", category: "Electronics" },
+          { name: "Smart Watch Series 5", description: "Track your fitness and stay connected.", price: 15999.00, image: "https://picsum.photos/seed/watch/400/400", category: "Electronics" },
+          { name: "Leather Weekend Bag", description: "Spacious and stylish for your travels.", price: 8999.00, image: "https://picsum.photos/seed/bag/400/400", category: "Accessories" },
+          { name: "Minimalist Desk Lamp", description: "Adjustable brightness for your workspace.", price: 3499.00, image: "https://picsum.photos/seed/lamp/400/400", category: "Home" },
+          { name: "Organic Cotton T-Shirt", description: "Soft, breathable, and sustainably made.", price: 1299.00, image: "https://picsum.photos/seed/shirt/400/400", category: "Apparel" },
+          { name: "Mechanical Keyboard", description: "Tactile feedback for faster typing.", price: 7499.00, image: "https://picsum.photos/seed/keyboard/400/400", category: "Electronics" },
+        ];
+        for (const p of initialProducts) {
+          await addDoc(collection(db, "products"), { ...p, is_custom: false });
+        }
+      }
+    };
+    checkProducts();
+
+    return () => unsubscribe();
+  }, [user?.role]);
 
   const handleLogin = (userData: UserData, userToken: string) => {
     setUser(userData);
@@ -1636,10 +1738,15 @@ export default function App() {
     localStorage.setItem("token", userToken);
   };
 
-  const handleLogout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem("token");
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      setUser(null);
+      setToken(null);
+      localStorage.removeItem("token");
+    } catch (error) {
+      console.error("Logout error:", error);
+    }
   };
 
   const addToCart = (product: Product) => {
@@ -1656,6 +1763,14 @@ export default function App() {
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
+  if (!isAuthReady) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="w-8 h-8 border-4 border-black border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    );
+  }
+
   return (
     <Router>
       <div className="min-h-screen bg-[#FAFAFA] text-black font-sans">
@@ -1669,12 +1784,12 @@ export default function App() {
             
             <Route 
               path="/orders" 
-              element={token ? <UserOrders token={token} /> : <Navigate to="/login" />} 
+              element={user ? <UserOrders user={user} /> : <Navigate to="/login" />} 
             />
             
             <Route 
               path="/admin" 
-              element={user?.role === "admin" ? <AdminPanel token={token!} onSettingsUpdate={fetchSettings} /> : <Navigate to="/login" />} 
+              element={user?.role === "admin" ? <AdminPanel user={user} /> : <Navigate to="/login" />} 
             />
           </Routes>
         </main>

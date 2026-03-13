@@ -1,0 +1,131 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: userId (Firebase Auth UID)
+// Fields:
+//   - name: string (required)
+//   - email: string (required, email format)
+//   - role: string (required, 'user' or 'admin')
+//
+// Collection: products
+// Document ID: auto-generated
+// Fields:
+//   - name: string (required)
+//   - description: string (optional)
+//   - price: number (required, positive)
+//   - image: string (required, URL)
+//   - category: string (required)
+//   - is_custom: bool (optional)
+//
+// Collection: orders
+// Document ID: auto-generated
+// Fields:
+//   - user_id: string (optional, for logged-in users)
+//   - customer_name: string (required)
+//   - customer_email: string (required, email format)
+//   - mobile_number: string (required)
+//   - address: string (required)
+//   - total_amount: number (required, positive)
+//   - status: string (required, enum)
+//   - created_at: timestamp (required)
+//   - items: list (required, array of objects)
+//
+// Collection: settings
+// Document ID: setting key (e.g., 'logo', 'co_founders')
+// Fields:
+//   - value: any (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email == "hetgamer122@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*") || url.matches("^/.*"));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.keys().hasOnly(['name', 'email', 'role']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             isValidEmail(data.email) &&
+             data.role in ['user', 'admin'];
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'price', 'image', 'category']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.price is number && data.price >= 0 &&
+             isValidUrl(data.image) &&
+             data.category is string && data.category.size() > 0;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['customer_name', 'customer_email', 'total_amount', 'status', 'created_at', 'items']) &&
+             data.customer_name is string && data.customer_name.size() > 0 &&
+             isValidEmail(data.customer_email) &&
+             data.total_amount is number && data.total_amount >= 0 &&
+             data.status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled'] &&
+             data.created_at is timestamp &&
+             data.items is list;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && isValidUser(request.resource.data) && 
+                    (isOwner(userId) && request.resource.data.role == 'user' || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && 
+                    (isOwner(userId) && request.resource.data.role == resource.data.role || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if true; // Products are public
+      allow write: if isAdmin() && isValidProduct(request.resource.data);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.user_id == request.auth.uid);
+      allow create: if isValidOrder(request.resource.data) && 
+                    (!('user_id' in request.resource.data) || request.resource.data.user_id == request.auth.uid);
+      allow update: if isAdmin() && isValidOrder(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow read: if true; // Settings like logo/founders are public
+      allow write: if isAdmin();
+    }
+  }
+}
